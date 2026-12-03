@@ -1,0 +1,27 @@
+name: netward-nomina
+
+services:
+  nomina:
+    build: .
+    restart: unless-stopped
+    init: true
+    env_file:
+      - .env.docker
+    environment:
+      FLASK_ENV: production
+      FLASK_DEBUG: "false"
+    ports:
+      - "${PAYROLL_PORT:-5004}:5004"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - nomina-data:/app/instance
+    healthcheck:
+      test: ["CMD", "python", "-c", "import http.client; c=http.client.HTTPConnection('127.0.0.1', 5004, timeout=5); c.request('GET', '/'); assert c.getresponse().status == 403"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
+
+volumes:
+  nomina-data:

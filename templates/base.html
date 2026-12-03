@@ -37,7 +37,7 @@
       href="{{ url_for('static', filename='css/responsive.css') }}"
     />
   </head>
-  <body>
+  <body{% if integrado|default(false) %} class="nomina-integrada"{% endif %}>
     <header class="topbar">
       <div class="topbar-inner">
         <a href="{{ url_for('index') }}" class="brand">
@@ -91,6 +91,17 @@
       </div>
     </div>
 
+    <script>
+      (function () {
+        var token = {{ proxy_csrf_token|default('')|tojson }};
+        if (!token) return;
+        document.querySelectorAll('form[method="POST"], form[method="post"]').forEach(function (form) {
+          var input = document.createElement('input');
+          input.type = 'hidden'; input.name = '_nomina_csrf'; input.value = token;
+          form.appendChild(input);
+        });
+      })();
+    </script>
     <script>
       document.addEventListener("DOMContentLoaded", function () {
         var toggle = document.getElementById("theme-toggle-input");

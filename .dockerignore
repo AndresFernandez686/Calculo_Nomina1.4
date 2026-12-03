@@ -1,0 +1,17 @@
+.git
+.venv
+.env*
+__pycache__
+*.pyc
+.pytest_cache
+.vscode
+.devcontainer
+instance
+backups
+docs
+tests
+tmp
+*.xlsx
+!plantilla_sueldos_feriados_dias.xlsx
+*.db
+*.sqlite3

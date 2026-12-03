@@ -5,6 +5,7 @@ Contiene la lógica de negocio para validar y calcular sueldos a partir de
 un DataFrame de pandas. Todas las funciones devuelven datos (no renderizan UI).
 """
 from datetime import datetime, timedelta
+import math
 
 import pandas as pd
 
@@ -93,6 +94,19 @@ def validar_archivo_excel(df):
     """Valida que el DataFrame contenga las columnas necesarias."""
     missing_cols = [col for col in REQUIRED_COLS if col not in df.columns]
     return len(missing_cols) == 0, missing_cols
+
+
+def _monto_descuento(valor, columna):
+    """Interpreta celdas vacías como cero y conserva los montos informados."""
+    if valor is None or pd.isna(valor) or isinstance(valor, str) and not valor.strip():
+        return 0.0
+    try:
+        monto = float(valor)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{columna} debe ser un importe numérico o estar vacío") from exc
+    if not math.isfinite(monto):
+        raise ValueError(f"{columna} debe ser un importe finito")
+    return monto
 
 
 def procesar_datos_excel(df, valor_por_hora, fechas_feriados, ips_enabled=False):
@@ -241,11 +255,9 @@ def _procesar_fila(row, idx, valor_por_hora, fechas_feriados, ips_enabled=False)
     total_ips = round(descuento_ips + aporte_empleador_ips, 2)
     salario_neto_ips = round(sueldo_bruto - descuento_ips, 2)
 
-    descuento_inventario = (
-        row["Descuento Inventario"] if not pd.isnull(row["Descuento Inventario"]) else 0
-    )
-    descuento_caja = row["Descuento Caja"] if not pd.isnull(row["Descuento Caja"]) else 0
-    retiro = row["Retiro"] if not pd.isnull(row["Retiro"]) else 0
+    descuento_inventario = _monto_descuento(row["Descuento Inventario"], "Descuento Inventario")
+    descuento_caja = _monto_descuento(row["Descuento Caja"], "Descuento Caja")
+    retiro = _monto_descuento(row["Retiro"], "Retiro")
 
     sueldo_final = round(
         sueldo_bruto - descuento_ips - descuento_inventario - descuento_caja - retiro,

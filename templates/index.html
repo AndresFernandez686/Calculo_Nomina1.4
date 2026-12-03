@@ -20,7 +20,7 @@
       <label class="field-label" for="empleado_select">Empleado seleccionado</label>
       <select id="empleado_select" size="6">
         {% for empleado in empleados %}
-          <option value="{{ empleado.id }}" {% if empleado.id == selected_employee_id %}selected{% endif %}>{{ empleado.nombre }}</option>
+          <option value="{{ empleado.id }}" data-url="{{ url_for('ver_empleado', empleado_id=empleado.id) }}" {% if empleado.id == selected_employee_id %}selected{% endif %}>{{ empleado.nombre }}</option>
         {% endfor %}
       </select>
       <p class="hint">Selecciona un empleado y pulsa el botón para asociar la carga de asistencia.</p>
@@ -35,10 +35,10 @@
       <button type="button" id="btn_ver_empleado" class="btn btn-secondary btn-sm">
         Ver nómina del empleado
       </button>
-      <button type="button" id="btn_agregar_empleado" class="btn btn-secondary btn-sm">
+      <button type="button" id="btn_agregar_empleado" class="btn btn-secondary btn-sm" {% if integrado %}hidden{% endif %}>
         Agregar nuevo empleado
       </button>
-      <button type="button" id="btn_eliminar_empleado" class="btn btn-danger btn-sm">
+      <button type="button" id="btn_eliminar_empleado" class="btn btn-danger btn-sm" {% if integrado %}hidden{% endif %}>
         Eliminar empleado
       </button>
     </div>
@@ -76,7 +76,8 @@
             <input type="file" name="excel_file" id="excel_file" accept=".xlsx" />
             <p class="hint">
               Columnas requeridas: Empleado, Fecha, Entrada, Salida, Descuento
-              Inventario, Descuento Caja, Retiro.
+              Inventario, Descuento Caja, Retiro. Las celdas de descuentos y
+              retiro pueden quedar vacías; se consideran cero.
             </p>
           </div>
         </div>
@@ -268,13 +269,13 @@
   document.getElementById("btn_ver_empleado").addEventListener("click", function() {
     const empleado_id = empleadoSelect.value;
     if (empleado_id) {
-      window.location.href = `/empleado/${empleado_id}`;
+      window.location.href = empleadoSelect.selectedOptions[0].dataset.url;
     } else {
       alert("Por favor selecciona un empleado");
     }
   });
 
-  document.getElementById("btn_eliminar_empleado").addEventListener("click", function() {
+  document.getElementById("btn_eliminar_empleado")?.addEventListener("click", function() {
     const option = empleadoSelect.selectedOptions[0];
     if (!option) {
       alert("Por favor selecciona un empleado");
@@ -307,7 +308,7 @@
     });
   });
 
-  document.getElementById("btn_agregar_empleado").addEventListener("click", function() {
+  document.getElementById("btn_agregar_empleado")?.addEventListener("click", function() {
     const nombre = prompt("Ingresa el nombre del nuevo empleado:");
     if (nombre && nombre.trim()) {
       fetch("/api/empleados/crear", {

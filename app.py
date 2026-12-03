@@ -33,6 +33,8 @@ from flask import (
     request,
     send_file,
     session,
+    g,
+    jsonify,
     url_for,
 )
 from openpyxl.styles import Font
@@ -73,6 +75,7 @@ from payroll.periodos import (
 from payroll.liquidaciones.servicios import _obtener_valor_hora_vigente
 from payroll.liquidaciones.vistas import registrar_rutas_liquidaciones
 from payroll.reportes_pdf import crear_pdf_calculo
+from payroll.integration_access import instalar_acceso_integrado, integrado, empleado_permitido
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 INSTANCE_DIR = os.path.join(BASE_DIR, "instance")
@@ -88,6 +91,9 @@ app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024  # 25 MB
 # Carga instance/config.py (sobreescribe los valores anteriores si existe)
 app.config.from_pyfile("config.py", silent=True)
+# El contenedor no incluye instance/config.py; la URL del entorno siempre manda.
+if os.environ.get("DATABASE_URL"):
+    app.config["SQLALCHEMY_DATABASE_URI"] = os.environ["DATABASE_URL"]
 
 db.init_app(app)
 
@@ -772,14 +778,34 @@ def _render_confirmacion_reemplazo(empleado: Employee, pendiente_token: str, mes
 # --------------------------------------------------------------------------- #
 # Rutas                                                                        #
 # --------------------------------------------------------------------------- #
+def _pide_json():
+    return "application/json" in request.headers.get("Accept", "")
+
+
+def _fallo_calculo(mensaje, empleado_id=None):
+    if _pide_json():
+        return jsonify(ok=False, error=mensaje), 400
+    flash(mensaje, "error")
+    return redirect(url_for("index", empleado_id=empleado_id) if empleado_id else url_for("index"))
+
+
+@app.get("/api/react/config")
+def configuracion_react():
+    return jsonify(ok=True, data={"valor_por_hora": VALOR_POR_HORA_DEFAULT,
+                                  "plantilla": url_for("plantilla")})
+
+
 @app.route("/")
 def index():
     selected_employee_id = request.args.get("empleado_id", type=int)
-    empleados = Employee.query.order_by(Employee.nombre).all()
+    consulta = Employee.query
+    if integrado():
+        consulta = consulta.filter(Employee.id.in_(g.nomina_empleados_permitidos))
+    empleados = consulta.order_by(Employee.nombre).all()
     selected_employee = None
     history_runs = []
 
-    if selected_employee_id:
+    if selected_employee_id and empleado_permitido(selected_employee_id):
         selected_employee = db.session.get(Employee, selected_employee_id)
         if selected_employee:
             history_runs = (
@@ -797,13 +823,17 @@ def index():
         history_runs=history_runs,
         valor_default=VALOR_POR_HORA_DEFAULT,
         hoy=datetime.now().strftime("%Y-%m-%d"),
+        integrado=integrado(),
     )
 
 
 @app.route("/api/empleados", methods=["GET"])
 def api_empleados():
     """Devuelve la lista de empleados en JSON."""
-    empleados = Employee.query.order_by(Employee.nombre).all()
+    consulta = Employee.query
+    if integrado():
+        consulta = consulta.filter(Employee.id.in_(g.nomina_empleados_permitidos))
+    empleados = consulta.order_by(Employee.nombre).all()
     return {
         "empleados": [{"id": e.id, "nombre": e.nombre} for e in empleados]
     }
@@ -883,6 +913,8 @@ def historial_salarial(empleado_id: int):
         usuario = (request.form.get("usuario") or "").strip() or None
 
         if not fecha_inicio or valor_hora <= 0:
+            if _pide_json():
+                return jsonify(ok=False, error="Fecha de inicio y valor por hora son obligatorios."), 400
             flash("Fecha de inicio y valor por hora son obligatorios.", "error")
         else:
             # Cerrar el registro vigente anterior
@@ -912,6 +944,8 @@ def historial_salarial(empleado_id: int):
             nuevo.usuario = usuario
             db.session.add(nuevo)
             db.session.commit()
+            if _pide_json():
+                return jsonify(ok=True, data={"id": nuevo.id, "mensaje": "Valor por hora registrado."})
             flash(
                 f"Nuevo valor por hora Gs. {valor_hora:,.0f} registrado desde {fecha_inicio}.",
                 "success",
@@ -925,6 +959,12 @@ def historial_salarial(empleado_id: int):
         .all()
     )
     valor_actual = _obtener_valor_hora_vigente(empleado_id)
+    if _pide_json():
+        return jsonify(ok=True, data={"empleado_id": empleado_id, "nombre": empleado.nombre,
+            "valor_actual": valor_actual, "motivos": HistorialSalarios.MOTIVOS,
+            "historial": [{"id": r.id, "fecha_inicio": r.fecha_inicio, "fecha_fin": r.fecha_fin,
+                "valor_hora": r.valor_hora, "motivo_cambio": r.motivo_cambio,
+                "observaciones": r.observaciones, "usuario": r.usuario} for r in historial]})
     return render_template(
         "historial_salarial.html",
         empleado=empleado,
@@ -1031,6 +1071,9 @@ def eliminar_mes_nomina(empleado_id, year, month):
         db.session.delete(registro)
     db.session.commit()
 
+    if _pide_json():
+        return jsonify(ok=True, data={"eliminados": total_eliminados})
+
     flash(
         f"Se eliminaron {total_eliminados} registro(s) de {_mes_es(month)} {year}.",
         "success",
@@ -1060,13 +1103,11 @@ def procesar():
 
     employee_id = request.form.get("employee_id", type=int)
     if not employee_id:
-        flash("Selecciona un empleado para asociar la carga de asistencia.", "error")
-        return redirect(url_for("index"))
+        return _fallo_calculo("Selecciona un empleado para asociar la carga de asistencia.")
 
     empleado = db.session.get(Employee, employee_id)
     if not empleado:
-        flash("El empleado seleccionado no existe.", "error")
-        return redirect(url_for("index"))
+        return _fallo_calculo("El empleado seleccionado no existe.")
 
     feriados = _parse_feriados(request.form)
     tipo_archivo = request.form.get("file_type", "excel")
@@ -1077,11 +1118,9 @@ def procesar():
             archivos = request.files.getlist("pdf_files") or request.files.getlist("pdf_files[]")
             archivos = [a for a in archivos if a and a.filename]
             if not archivos:
-                flash("No se cargó ningún archivo PDF.", "error")
-                return redirect(url_for("index"))
+                return _fallo_calculo("No se cargó ningún archivo PDF.")
             if len(archivos) > 2:
-                flash("Máximo 2 archivos PDF permitidos (uno por quincena).", "error")
-                return redirect(url_for("index"))
+                return _fallo_calculo("Máximo 2 archivos PDF permitidos (uno por quincena).")
 
             dataframes, nombres = [], []
             for archivo in archivos:
@@ -1104,11 +1143,7 @@ def procesar():
                 nombres.append(archivo.filename)
 
             if not dataframes:
-                flash(
-                    "No se pudieron extraer datos de los PDF. Verifica el contenido.",
-                    "error",
-                )
-                return redirect(url_for("index"))
+                return _fallo_calculo("No se pudieron extraer datos de los PDF. Verifica el contenido.")
 
             df = pd.concat(dataframes, ignore_index=True)
             df["Fecha"] = pd.to_datetime(df["Fecha"], errors="coerce")
@@ -1119,20 +1154,14 @@ def procesar():
         else:
             archivo = request.files.get("excel_file")
             if not archivo or not archivo.filename:
-                flash("No se cargó ningún archivo Excel.", "error")
-                return redirect(url_for("index"))
+                return _fallo_calculo("No se cargó ningún archivo Excel.")
             df = pd.read_excel(archivo)
             es_valido, faltantes = validar_archivo_excel(df)
             if not es_valido:
-                flash(
-                    "El Excel no contiene las columnas: " + ", ".join(faltantes),
-                    "error",
-                )
-                return redirect(url_for("index"))
+                return _fallo_calculo("El Excel no contiene las columnas: " + ", ".join(faltantes))
             source_name = archivo.filename
     except Exception as e:  # noqa: BLE001
-        flash(f"Error al procesar el archivo: {e}", "error")
-        return redirect(url_for("index"))
+        return _fallo_calculo(f"Error al procesar el archivo: {e}")
 
     # --- Filtrar sin asistencia y detectar problemas --------------------- #
     df_con_asistencia, df_sin_asistencia = filtrar_registros_sin_asistencia(df)
@@ -1140,20 +1169,12 @@ def procesar():
 
     if tipo_archivo == "pdf":
         if df.empty:
-            flash(
-                f"No se encontraron registros de asistencia para {empleado.nombre} en los PDF.",
-                "error",
-            )
-            return redirect(url_for("index", empleado_id=employee_id))
+            return _fallo_calculo(f"No se encontraron registros de asistencia para {empleado.nombre} en los PDF.", employee_id)
     else:
         coincidencia = df["Empleado"].astype(str).apply(lambda x: _empleado_coincide(x, empleado))
         df = df[coincidencia].copy()
         if df.empty:
-            flash(
-                f"No se encontraron registros de asistencia para {empleado.nombre} en el archivo.",
-                "error",
-            )
-            return redirect(url_for("index", empleado_id=employee_id))
+            return _fallo_calculo(f"No se encontraron registros de asistencia para {empleado.nombre} en el archivo.", employee_id)
 
     df.loc[:, "Empleado"] = empleado.nombre
 
@@ -1182,6 +1203,10 @@ def procesar():
         config["meses_conflictivos"] = meses_conflictivos
         token_reemplazo = _guardar_pendiente(df, config)
         session["replace_pending_token"] = token_reemplazo
+        if _pide_json():
+            return jsonify(ok=True, data={"paso": "reemplazo", "meses": meses_conflictivos,
+                "registros": [{"fecha": r.fecha, "entrada": r.entrada, "salida": r.salida,
+                    "sueldo_final": r.sueldo_final} for r in registros_conflictivos]})
         return _render_confirmacion_reemplazo(
             empleado,
             token_reemplazo,
@@ -1192,6 +1217,10 @@ def procesar():
     if not df_incompletos.empty or not df_ambiguos.empty:
         token = _guardar_pendiente(df, config)
         session["pending_token"] = token
+        if _pide_json():
+            return jsonify(ok=True, data={"paso": "correcciones",
+                "incompletos": _df_incompletos_a_lista(df_incompletos),
+                "ambiguos": _df_ambiguos_a_lista(df_ambiguos), "excluidos": len(df_sin_asistencia)})
         return render_template(
             "corrections.html",
             incompletos=_df_incompletos_a_lista(df_incompletos),
@@ -1200,6 +1229,8 @@ def procesar():
         )
 
     run_id, _ = _calcular_y_guardar(df, config, empleado)
+    if _pide_json():
+        return jsonify(ok=True, data={"paso": "resultado", "run_id": run_id})
     return redirect(url_for("resultado", run_id=run_id))
 
 
@@ -1208,16 +1239,17 @@ def correcciones():
     token = session.get("pending_token")
     pendiente = _cargar_pendiente(token)
     if not pendiente:
-        flash("La sesión de corrección expiró. Vuelve a subir el archivo.", "error")
-        return redirect(url_for("index"))
+        return _fallo_calculo("La sesión de corrección expiró. Vuelve a subir el archivo.")
 
     df = pendiente["df"].copy()
     config = pendiente["config"]
     employee_id = config.get("employee_id")
     empleado = db.session.get(Employee, employee_id)
     if not empleado:
-        flash("El empleado asociado a la corrección ya no existe.", "error")
-        return redirect(url_for("index"))
+        return _fallo_calculo("El empleado asociado a la corrección ya no existe.")
+
+    if not empleado_permitido(employee_id):
+        abort(404)
 
     # Registros incompletos: el admin indica si la marca fue Entrada o Salida
     # y aporta el horario faltante.
@@ -1244,6 +1276,10 @@ def correcciones():
         config["meses_conflictivos"] = meses_conflictivos
         token_reemplazo = _guardar_pendiente(df, config)
         session["replace_pending_token"] = token_reemplazo
+        if _pide_json():
+            return jsonify(ok=True, data={"paso": "reemplazo", "meses": meses_conflictivos,
+                "registros": [{"fecha": r.fecha, "entrada": r.entrada, "salida": r.salida,
+                    "sueldo_final": r.sueldo_final} for r in registros_conflictivos]})
         return _render_confirmacion_reemplazo(
             empleado,
             token_reemplazo,
@@ -1252,6 +1288,8 @@ def correcciones():
         )
 
     run_id, _ = _calcular_y_guardar(df, config, empleado)
+    if _pide_json():
+        return jsonify(ok=True, data={"paso": "resultado", "run_id": run_id})
     return redirect(url_for("resultado", run_id=run_id))
 
 
@@ -1260,17 +1298,17 @@ def actualizar_mes():
     token = request.form.get("pending_token") or session.get("replace_pending_token")
     pendiente = _cargar_pendiente(token)
     if not pendiente:
-        flash("La solicitud de actualización expiró. Vuelve a cargar el archivo.", "error")
-        return redirect(url_for("index"))
+        return _fallo_calculo("La solicitud de actualización expiró. Vuelve a cargar el archivo.")
 
     df = pendiente["df"].copy()
     config = pendiente["config"]
     employee_id = config.get("employee_id")
     empleado = db.session.get(Employee, employee_id)
     if not empleado:
-        flash("El empleado asociado a la actualización ya no existe.", "error")
-        return redirect(url_for("index"))
+        return _fallo_calculo("El empleado asociado a la actualización ya no existe.")
 
+    if not empleado_permitido(employee_id):
+        abort(404)
     meses_df = _obtener_meses_df(df)
     _reemplazar_meses_existentes(employee_id, meses_df)
 
@@ -1278,6 +1316,8 @@ def actualizar_mes():
     session.pop("replace_pending_token", None)
 
     run_id, _ = _calcular_y_guardar(df, config, empleado)
+    if _pide_json():
+        return jsonify(ok=True, data={"paso": "resultado", "run_id": run_id})
     flash("Se actualizó el mes y se reemplazaron los registros anteriores.", "success")
     return redirect(url_for("resultado", run_id=run_id))
 
@@ -1288,6 +1328,10 @@ def _aplicar_correcciones_incompletos(df, df_original, form):
     El administrador indica si la marca registrada fue Entrada o Salida y aporta
     el horario faltante.
     """
+    # Una columna con horarios vacíos puede llegar como float64 desde Excel.
+    # Permitir horas de texto evita que pandas rechace la corrección.
+    for columna in ("Entrada", "Salida"):
+        df[columna] = df[columna].astype(object)
     for key in list(form.keys()):
         if not key.startswith("tipo_"):
             continue
@@ -1318,6 +1362,14 @@ def resultado(run_id):
         abort(404)
     _recalcular_run_legado(run)
     records = cast(list[EmployeeRecord], list(getattr(run, "records", []) or []))
+    if _pide_json():
+        return jsonify(ok=True, data={"run": run.to_dict(), "records": [{
+            "id": r.id, "empleado": r.empleado, "fecha": r.fecha, "entrada": r.entrada,
+            "salida": r.salida, "feriado": r.feriado, "horas_trabajadas": r.horas_trabajadas,
+            "horas_normales": r.horas_normales, "horas_especiales": r.horas_especiales,
+            "descuento_inventario": r.descuento_inventario, "descuento_caja": r.descuento_caja,
+            "descuento_ips": r.descuento_ips, "retiro": r.retiro, "sueldo_final": r.sueldo_final
+        } for r in records]})
     return render_template("results.html", run=run, records=records)
 
 
@@ -1398,6 +1450,8 @@ def eliminar(run_id):
     if run:
         db.session.delete(run)
         db.session.commit()
+        if _pide_json():
+            return jsonify(ok=True, data={"eliminado": run_id})
         flash("Cálculo eliminado del historial.", "success")
     return redirect(url_for("index"))
 
@@ -1581,6 +1635,8 @@ def _ensure_missing_employee_columns():
     )
 
 
+instalar_acceso_integrado(app)
+
 with app.app_context():
     db.create_all()
     _ensure_missing_employee_columns()
@@ -1598,4 +1654,5 @@ with app.app_context():
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     # use_reloader=False evita que el reloader mate requests activos al detectar cambios en .pyc
-    app.run(host="0.0.0.0", port=port, debug=True, use_reloader=False)
+    app.run(host=os.environ.get("HOST", "127.0.0.1"), port=port,
+            debug=os.environ.get("FLASK_DEBUG", "false").lower() == "true", use_reloader=False)

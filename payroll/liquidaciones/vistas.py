@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from flask import abort, flash, redirect, render_template, request, url_for
+from flask import abort, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import desc, text
 
 from payroll.models import Employee, EmployeePayroll, Liquidacion, PromedioLaboral, db
@@ -199,6 +199,9 @@ def liquidaciones(empleado_id):
         db.session.add(liquidacion)
         db.session.commit()
 
+        if "application/json" in request.headers.get("Accept", ""):
+            return jsonify(ok=True, data={"id": liquidacion.id, "total_liquidacion": total_liquidacion})
+
         flash("La liquidación se guardó con las vacaciones actualizadas.", "success")
         return redirect(url_for("liquidaciones", empleado_id=empleado_id, tab="historial"))
 
@@ -333,6 +336,25 @@ def liquidaciones(empleado_id):
                     "percentage": 0.0,
                 }
             )
+
+    if "application/json" in request.headers.get("Accept", ""):
+        return jsonify(ok=True, data={
+            "empleado_id": empleado_id, "nombre": empleado.nombre,
+            "fecha_salida_default": _formatear_fecha_iso(fecha_salida_default),
+            "tipo": empleado.liquidation_type or "renuncia-voluntaria",
+            "vacaciones_usadas": vacaciones_usadas,
+            "vacaciones_desde": empleado.vacation_used_from or "",
+            "vacaciones_hasta": empleado.vacation_used_to or "",
+            "vacaciones_generadas": round(vacaciones_generadas, 2),
+            "vacaciones_pendientes": round(vacaciones_pendientes, 2),
+            "salario_pendiente": salario_pendiente, "aguinaldo": aguinaldo,
+            "vacaciones": monto_vacaciones_pendientes,
+            "preaviso": preaviso, "indemnizacion": indemnizacion,
+            "total_liquidacion": total_liquidacion,
+            "mensaje_vacaciones": estado_vacaciones["mensaje"],
+            "periodos_registrados": periodos_registrados,
+            "historial": historial_liquidaciones,
+        })
 
     return render_template(
         "liquidaciones.html",

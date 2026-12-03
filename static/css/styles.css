@@ -2291,3 +2291,7 @@ textarea:focus {
   border-color: var(--primary);
   box-shadow: 0 0 0 3px var(--primary-soft);
 }
+.nomina-integrada .topbar,
+.nomina-integrada .footer { display: none; }
+.nomina-integrada .container { max-width: none; width: 100%; }
+.nomina-integrada [hidden] { display: none !important; }
