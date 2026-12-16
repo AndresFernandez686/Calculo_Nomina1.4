@@ -10,8 +10,9 @@ services:
     environment:
       FLASK_ENV: production
       FLASK_DEBUG: "false"
-    ports:
-      - "${PAYROLL_PORT:-5004}:5004"
+    networks:
+      - default
+      - backend
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -25,3 +26,8 @@ services:
 
 volumes:
   nomina-data:
+
+networks:
+  backend:
+    external: true
+    name: netward-nomina-private

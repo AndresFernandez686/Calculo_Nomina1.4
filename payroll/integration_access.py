@@ -30,6 +30,7 @@ def instalar_acceso_integrado(app):
     app.config["SESSION_COOKIE_NAME"] = "nomina_session"
     app.config["SESSION_COOKIE_PATH"] = "/api/admin/nomina/app"
     app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+    app.config["SESSION_COOKIE_SECURE"] = os.getenv("PAYROLL_COOKIE_SECURE", "").strip().lower() in {"1", "true", "yes"}
     app.wsgi_app = ProxyFix(app.wsgi_app, x_prefix=1, x_host=1, x_proto=1)
 
     @app.before_request
